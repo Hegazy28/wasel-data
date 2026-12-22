@@ -27,7 +27,7 @@ class FetchTest(unittest.TestCase):
             if self.fail_teams:
                 raise RuntimeError("down")
             n = f.LEAGUES.index(path.split("/")[2])
-            return {"teams": [{"id": 1, "shortName": "T1", "name": "Team 1 FC"}, {"id": 100 + n, "shortName": f"L{n}", "name": f"Long {n}"}]}
+            return {"teams": [{"id": 1, "shortName": "T1", "name": "Team 1 FC", "tla": "TEA", "clubColors": "Claret / Sky Blue"}, {"id": 100 + n, "shortName": f"L{n}", "name": f"Long {n}"}]}
 
         for p in (mock.patch.object(f, "get", get), mock.patch.object(f, "PAUSE", 0)):
             p.start()
@@ -47,6 +47,18 @@ class FetchTest(unittest.TestCase):
         d = f.build({}, "x", NOW)
         self.assertEqual([t["c"] for t in d["teams"] if t["id"] == 1], ["PL"])
         self.assertTrue({2, 3, 4} <= {t["id"] for t in d["teams"]})
+
+    def test_short_name_and_colours(self):
+        t = next(t for t in f.build({}, "x", NOW)["teams"] if t["id"] == 1)
+        self.assertEqual((t["a"], t["k"]), ("TEA", ["#7a1f3d", "#6cb6ea"]))
+        self.assertEqual(f.colours("Royal Blue / White / plaid"), ["#1c4fc4", "#ffffff"])
+        self.assertEqual(f.colours(None), [])
+
+    def test_older_team_lists_are_fetched_again(self):
+        old = {**f.build({}, "x", NOW), "teamsV": 1}
+        self.calls.clear()
+        f.build(old, "x", NOW)
+        self.assertEqual(len(self.calls), 1 + len(f.LEAGUES))
 
     def test_team_list_is_reused_for_three_days(self):
         first = f.build({}, "x", NOW)

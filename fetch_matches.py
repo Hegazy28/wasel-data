@@ -7,11 +7,12 @@ one free token (10 calls a minute) serves every user.
 
 Any failure exits with an error and writes nothing, so the last good list stays online.
 Output: {v:1, updated:ISO, matches:[{id, t:ISO kick-off UTC, s:status, c:league, h:{id,n}, a:{id,n}, r?:[home,away]}],
-         teams:[{id, n:short name, f:full name, c:league}], teamsAt:ISO}
+         teams:[{id, n:short name, f:full name, c:league, a?:'LIV', k?:['#hex' club colours, main first]}], teamsAt:ISO, teamsV:int}
 """
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -25,6 +26,43 @@ PAUSE = float(os.environ.get("FOOTBALL_DATA_PAUSE", "7"))  # free plan: 10 calls
 # The Champions League is last so a team is listed under its own league first.
 LEAGUES = ["PL", "PD", "SA", "BL1", "FL1", "PPL", "DED", "ELC", "BSA", "CL"]
 TEAMS_MAX_AGE = timedelta(days=3)
+TEAMS_V = 2  # raise it when the team fields change, so the next run fetches the list again
+
+# football-data.org gives club colours as words ("Claret / Sky Blue"). Wasel draws its own badges from
+# these; club logos are never used.
+COLOURS = {
+    "red": "#d8202f", "dark red": "#9b1b2a", "scarlet": "#d8202f", "crimson": "#b3142b", "claret": "#7a1f3d",
+    "burgundy": "#7a1f3d", "maroon": "#7a1f3d", "garnet": "#8e1f3a", "wine": "#7a1f3d", "cardinal": "#a3152c",
+    "blue": "#1f5bd0", "royal blue": "#1c4fc4", "dark blue": "#16305f", "navy": "#14264d", "navy blue": "#14264d",
+    "light blue": "#6cb6ea", "sky blue": "#6cb6ea", "sky": "#6cb6ea", "azure": "#1e7fd6", "celeste": "#6cb6ea",
+    "white": "#ffffff", "black": "#17181c", "grey": "#8b919c", "gray": "#8b919c", "silver": "#c3c8d0",
+    "yellow": "#ffd21f", "gold": "#e0ac2b", "old gold": "#f0a81c", "amber": "#f5a11a", "orange": "#f4761f",
+    "green": "#138a4b", "dark green": "#0d5c38", "light green": "#57b947", "purple": "#5b2d91", "violet": "#5b2d91",
+    "pink": "#ee7fae", "brown": "#6b4226", "turquoise": "#1fb5b0", "cream": "#f5ecd4",
+}
+
+
+def colours(text):
+    """'Claret / Sky Blue' -> two hex colours; words we don't know are skipped."""
+    out = []
+    for word in re.split(r"[/,&+-]| and ", (text or "").lower()):
+        word = " ".join(word.split())
+        c = COLOURS.get(word) or COLOURS.get(word.split(" ")[-1] if word else "")
+        if word and not c:
+            print(f"Unknown colour: {word}")
+        if c and c not in out:
+            out.append(c)
+    return out[:3]
+
+
+def slim_team(t, code):
+    out = {"id": t["id"], "n": short(t), "f": t.get("name") or short(t), "c": code}
+    if t.get("tla"):
+        out["a"] = t["tla"].strip()[:4]
+    k = colours(t.get("clubColors"))
+    if k:
+        out["k"] = k
+    return out
 
 
 def iso(d):
@@ -74,7 +112,7 @@ def fetch_teams(token):
     for code in LEAGUES:
         time.sleep(PAUSE)
         for t in get(f"/competitions/{code}/teams", token)["teams"]:
-            teams.setdefault(t["id"], {"id": t["id"], "n": short(t), "f": t.get("name") or short(t), "c": code})
+            teams.setdefault(t["id"], slim_team(t, code))
     return sorted(teams.values(), key=lambda t: (LEAGUES.index(t["c"]), t["n"]))
 
 
@@ -86,10 +124,11 @@ def build(prev, token, now):
     matches = sorted((m for m in map(slim_match, raw) if m), key=lambda m: (m["t"], m["id"]))
 
     teams, at = prev.get("teams") or [], prev.get("teamsAt")
-    fresh = teams and at and now - datetime.fromisoformat(at.replace("Z", "+00:00")) < TEAMS_MAX_AGE
+    ver = prev.get("teamsV")
+    fresh = teams and at and ver == TEAMS_V and now - datetime.fromisoformat(at.replace("Z", "+00:00")) < TEAMS_MAX_AGE
     if not fresh:
         try:
-            teams, at = fetch_teams(token), iso(now)
+            teams, at, ver = fetch_teams(token), iso(now), TEAMS_V
         except (RuntimeError, KeyError) as e:
             print(f"::warning::Team list not refreshed: {e}")
     # Teams that only appear in a fixture still have to be selectable.
@@ -99,7 +138,7 @@ def build(prev, token, now):
             if side["id"] not in known:
                 known.add(side["id"])
                 teams = teams + [{"id": side["id"], "n": side["n"], "f": side["n"], "c": m["c"]}]
-    return {"v": 1, "updated": iso(now), "matches": matches, "teams": teams, **({"teamsAt": at} if at else {})}
+    return {"v": 1, "updated": iso(now), "matches": matches, "teams": teams, **({"teamsAt": at} if at else {}), **({"teamsV": ver} if ver else {})}
 
 
 def main():
