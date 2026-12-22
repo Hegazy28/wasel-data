@@ -1,0 +1,33 @@
+# Lives in the small public repo Hegazy28/wasel-data as .github/workflows/update.yml, next to
+# fetch_matches.py (public repos have free Actions and need no extra token to push to themselves).
+# If a fetch fails nothing is pushed, so the last good list stays online.
+# Secret: FOOTBALL_DATA_TOKEN (free, football-data.org).
+name: Update matches
+
+on:
+  schedule:
+    - cron: "17 * * * *" # hourly, off the full hour when GitHub is busiest
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 fetch_matches.py --prev matches.json --out matches.json
+        env:
+          FOOTBALL_DATA_TOKEN: ${{ secrets.FOOTBALL_DATA_TOKEN }}
+      - run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add matches.json
+          git commit -m "Update matches"
+          git push

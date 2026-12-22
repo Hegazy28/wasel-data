@@ -1,0 +1,130 @@
+"""Fetches football fixtures from football-data.org and writes the small matches.json Wasel reads.
+
+Run every hour by update.yml in the public repo Hegazy28/wasel-data. The app never calls football-data.org itself, so
+one free token (10 calls a minute) serves every user.
+
+  FOOTBALL_DATA_TOKEN=... python fetch_matches.py --prev old.json --out matches.json
+
+Any failure exits with an error and writes nothing, so the last good list stays online.
+Output: {v:1, updated:ISO, matches:[{id, t:ISO kick-off UTC, s:status, c:league, h:{id,n}, a:{id,n}, r?:[home,away]}],
+         teams:[{id, n:short name, f:full name, c:league}], teamsAt:ISO}
+"""
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta, timezone
+
+BASE = os.environ.get("FOOTBALL_DATA_URL", "https://api.football-data.org/v4")
+PAUSE = float(os.environ.get("FOOTBALL_DATA_PAUSE", "7"))  # free plan: 10 calls a minute
+
+# Men's senior club competitions of the free plan. World Cup (WC) and Euro (EC) are left out on purpose.
+# The Champions League is last so a team is listed under its own league first.
+LEAGUES = ["PL", "PD", "SA", "BL1", "FL1", "PPL", "DED", "ELC", "BSA", "CL"]
+TEAMS_MAX_AGE = timedelta(days=3)
+
+
+def iso(d):
+    return d.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def get(path, token):
+    last = None
+    for attempt in range(3):
+        if attempt:
+            time.sleep(PAUSE * 2)
+        try:
+            req = urllib.request.Request(BASE + path, headers={"X-Auth-Token": token, "User-Agent": "matches-fetcher"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            last = e
+            if e.code not in (429, 500, 502, 503, 504):
+                break
+        except (urllib.error.URLError, TimeoutError, ValueError) as e:
+            last = e
+    raise RuntimeError(f"{path}: {last}")
+
+
+def short(team):
+    return (team.get("shortName") or team.get("name") or "").strip()
+
+
+def slim_match(m):
+    code = (m.get("competition") or {}).get("code")
+    home, away = m.get("homeTeam") or {}, m.get("awayTeam") or {}
+    # Cup rounds that aren't drawn yet have no teams.
+    if code not in LEAGUES or not m.get("utcDate") or not home.get("id") or not away.get("id"):
+        return None
+    out = {
+        "id": m["id"], "t": m["utcDate"], "s": m.get("status") or "SCHEDULED", "c": code,
+        "h": {"id": home["id"], "n": short(home)}, "a": {"id": away["id"], "n": short(away)},
+    }
+    ft = (m.get("score") or {}).get("fullTime") or {}
+    if out["s"] in ("FINISHED", "AWARDED") and ft.get("home") is not None and ft.get("away") is not None:
+        out["r"] = [ft["home"], ft["away"]]
+    return out
+
+
+def fetch_teams(token):
+    teams = {}
+    for code in LEAGUES:
+        time.sleep(PAUSE)
+        for t in get(f"/competitions/{code}/teams", token)["teams"]:
+            teams.setdefault(t["id"], {"id": t["id"], "n": short(t), "f": t.get("name") or short(t), "c": code})
+    return sorted(teams.values(), key=lambda t: (LEAGUES.index(t["c"]), t["n"]))
+
+
+def build(prev, token, now):
+    # A day back and a week ahead: covers "today" in any time zone and a team's next match.
+    # (The API allows at most 10 days per call.)
+    a, b = (now - timedelta(days=1)).date(), (now + timedelta(days=8)).date()
+    raw = get(f"/matches?dateFrom={a}&dateTo={b}", token)["matches"]
+    matches = sorted((m for m in map(slim_match, raw) if m), key=lambda m: (m["t"], m["id"]))
+
+    teams, at = prev.get("teams") or [], prev.get("teamsAt")
+    fresh = teams and at and now - datetime.fromisoformat(at.replace("Z", "+00:00")) < TEAMS_MAX_AGE
+    if not fresh:
+        try:
+            teams, at = fetch_teams(token), iso(now)
+        except (RuntimeError, KeyError) as e:
+            print(f"::warning::Team list not refreshed: {e}")
+    # Teams that only appear in a fixture still have to be selectable.
+    known = {t["id"] for t in teams}
+    for m in matches:
+        for side in (m["h"], m["a"]):
+            if side["id"] not in known:
+                known.add(side["id"])
+                teams = teams + [{"id": side["id"], "n": side["n"], "f": side["n"], "c": m["c"]}]
+    return {"v": 1, "updated": iso(now), "matches": matches, "teams": teams, **({"teamsAt": at} if at else {})}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--prev", default="")
+    ap.add_argument("--out", required=True)
+    args = ap.parse_args()
+    token = os.environ.get("FOOTBALL_DATA_TOKEN", "").strip()
+    if not token:
+        sys.exit("FOOTBALL_DATA_TOKEN is missing")
+    prev = {}
+    if args.prev and os.path.exists(args.prev):
+        try:
+            with open(args.prev, encoding="utf-8") as f:
+                prev = json.load(f)
+        except ValueError:
+            pass
+    try:
+        data = build(prev, token, datetime.now(timezone.utc))
+    except (RuntimeError, KeyError) as e:
+        sys.exit(f"Fetch failed, the last list stays online. {e}")
+    with open(args.out, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+    print(f"{len(data['matches'])} matches, {len(data['teams'])} teams")
+
+
+if __name__ == "__main__":
+    main()
