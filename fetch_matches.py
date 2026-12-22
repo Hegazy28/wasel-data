@@ -7,7 +7,7 @@ one free token (10 calls a minute) serves every user.
 
 Any failure exits with an error and writes nothing, so the last good list stays online.
 Output: {v:1, updated:ISO, matches:[{id, t:ISO kick-off UTC, s:status, c:league, h:{id,n}, a:{id,n}, r?:[home,away]}],
-         teams:[{id, n:short name, f:full name, c:league, a?:'LIV', k?:['#hex' club colours, main first]}], teamsAt:ISO, teamsV:int}
+         teams:[{id, n:short name, f:full name, c:league, a?:'LIV', k?:['#hex' club colours, main first], p?:badge pattern}], teamsAt:ISO, teamsV:int}
 """
 import argparse
 import json
@@ -26,7 +26,7 @@ PAUSE = float(os.environ.get("FOOTBALL_DATA_PAUSE", "7"))  # free plan: 10 calls
 # The Champions League is last so a team is listed under its own league first.
 LEAGUES = ["PL", "PD", "SA", "BL1", "FL1", "PPL", "DED", "ELC", "BSA", "CL"]
 TEAMS_MAX_AGE = timedelta(days=3)
-TEAMS_V = 2  # raise it when the team fields change, so the next run fetches the list again
+TEAMS_V = 3  # raise it when the team fields change, so the next run fetches the list again
 
 # football-data.org gives club colours as words ("Claret / Sky Blue"). Wasel draws its own badges from
 # these; club logos are never used.
@@ -39,6 +39,50 @@ COLOURS = {
     "yellow": "#ffd21f", "gold": "#e0ac2b", "old gold": "#f0a81c", "amber": "#f5a11a", "orange": "#f4761f",
     "green": "#138a4b", "dark green": "#0d5c38", "light green": "#57b947", "purple": "#5b2d91", "violet": "#5b2d91",
     "pink": "#ee7fae", "brown": "#6b4226", "turquoise": "#1fb5b0", "cream": "#f5ecd4",
+}
+
+
+RED, WHITE, BLACK, BLUE, NAVY, GREEN, YELLOW = (COLOURS[c] for c in ("red", "white", "black", "blue", "navy", "green", "yellow"))
+CLARET, SKY, GOLD = COLOURS["claret"], COLOURS["sky blue"], COLOURS["old gold"]
+
+# Shirt patterns by team id: v stripes, h hoops, s halves, c centre band, d sash. The rest are plain.
+PATTERNS = {
+    "v": [402, 397, 354, 67, 71, 78, 77, 81, 80, 88, 90, 92, 263, 560, 84, 322, 102, 103, 108, 109, 98, 115, 5890, 340, 356, 70, 74,
+          546, 522, 503, 674, 6806, 672, 673, 718, 5575, 9136, 1767, 1765, 1770, 1766, 1768, 851, 613, 2016],
+    "h": [69, 498, 1783, 1782],
+    "s": [59, 104, 107, 548, 675, 610, 930],
+    "c": [524, 678],
+    "d": [87, 1780],
+}
+PATTERN = {i: p for p, ids in PATTERNS.items() for i in ids}
+
+# Where the source has no colours, the wrong shade, or the second colour first.
+FIX = {
+    81: {"a": "BAR", "k": ["#1d3f94", "#a3123f", YELLOW]},
+    88: {"k": ["#1d3f94", "#a3123f"]},
+    354: {"k": ["#1f4fa8", "#cf2338"]},
+    322: {"k": ["#f5a11a", BLACK]},
+    4: {"k": [YELLOW, BLACK]},
+    18: {"k": [WHITE, BLACK, GREEN]},
+    76: {"k": [GOLD, BLACK]},
+    74: {"k": [NAVY, WHITE]},
+    100: {"k": ["#8e1f2f", GOLD]},
+    586: {"k": ["#7a1f2b", WHITE]},
+    109: {"k": [BLACK, WHITE]},
+    115: {"k": [BLACK, WHITE]},
+    5890: {"k": [YELLOW, RED]},
+    524: {"k": [NAVY, RED, WHITE]},
+    678: {"k": [WHITE, RED]},
+    576: {"a": "RCS"},
+    1903: {"k": [RED, WHITE]},
+    9136: {"k": [RED, GREEN, WHITE]},
+    5530: {"a": "SCL"},
+    1767: {"a": "GRE"},
+    1779: {"k": [WHITE, BLACK]},
+    6685: {"k": [WHITE, BLACK]},
+    5721: {"a": "BOD"},
+    613: {"k": [NAVY, YELLOW]},
+    2016: {"a": "LAS"},
 }
 
 
@@ -62,7 +106,9 @@ def slim_team(t, code):
     k = colours(t.get("clubColors"))
     if k:
         out["k"] = k
-    return out
+    if t["id"] in PATTERN:
+        out["p"] = PATTERN[t["id"]]
+    return {**out, **FIX.get(t["id"], {})}
 
 
 def iso(d):

@@ -54,6 +54,10 @@ class FetchTest(unittest.TestCase):
         self.assertEqual(f.colours("Royal Blue / White / plaid"), ["#1c4fc4", "#ffffff"])
         self.assertEqual(f.colours(None), [])
 
+    def test_corrections_and_patterns(self):
+        t = f.slim_team({"id": 109, "name": "Juventus FC", "shortName": "Juventus", "tla": "JUV", "clubColors": "White / Black"}, "SA")
+        self.assertEqual((t["k"][0], t["p"], t["a"]), (f.BLACK, "v", "JUV"))
+
     def test_older_team_lists_are_fetched_again(self):
         old = {**f.build({}, "x", NOW), "teamsV": 1}
         self.calls.clear()
